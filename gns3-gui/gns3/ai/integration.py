@@ -441,34 +441,38 @@ class AIIntegration(QtCore.QObject):
         self._apply_visual_effects(tool_name, result)
     
     def _apply_visual_effects(self, tool_name: str, result: dict):
-        """Apply visual effects for created nodes/links"""
+        """Apply visual effects for created nodes/links and ensure visibility"""
         if not result.get("success"):
             return
         
         try:
             from ..topology import Topology
+            from ..items.node_item import NodeItem
+            from ..items.link_item import LinkItem
+            
             topology = Topology.instance()
+            view = self._main_window.uiGraphicsView
+            scene = view.scene()
             
             if tool_name == "create_node":
-                # Find the newly created node and apply glow
+                # Find the newly created node, apply glow, and center view on it
                 node_name = result.get("node_name")
                 if node_name:
-                    for node in topology.nodes():
-                        if node.name() == node_name:
-                            # Get the graphics item
-                            item = self._main_window.uiGraphicsView.scene().itemForNode(node)
-                            if item:
-                                apply_glow_to_node(item)
+                    for item in scene.items():
+                        if isinstance(item, NodeItem) and item.node().name() == node_name:
+                            apply_glow_to_node(item)
+                            view.centerOn(item)
                             break
             
             elif tool_name == "create_link":
-                # Find the newly created link and apply animation
-                for link in topology.links():
-                    # Get the graphics item for the link
-                    item = self._main_window.uiGraphicsView.scene().itemForLink(link)
-                    if item:
-                        apply_animation_to_link(item)
-                        break
+                # Find the most recently created link (last in topology) and apply animation
+                links = list(topology.links())
+                if links:
+                    last_link = links[-1]
+                    for item in scene.items():
+                        if isinstance(item, LinkItem) and item.link() == last_link:
+                            apply_animation_to_link(item)
+                            break
         
         except Exception as e:
             log.debug(f"Could not apply visual effect: {e}")

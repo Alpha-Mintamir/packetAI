@@ -37,14 +37,31 @@ class LabelItem(QtWidgets.QGraphicsTextItem):
         from ..main_window import MainWindow
 
         main_window = MainWindow.instance()
+        self._is_dark_theme = False
+        try:
+            from ..style import Style
+            current_style = (Style.current_style() or "").lower()
+            self._is_dark_theme = "charcoal" in current_style
+        except Exception:
+            pass
+
         view_settings = main_window.uiGraphicsView.settings()
         qt_font = QtGui.QFont()
         qt_font.fromString(view_settings["default_label_font"])
-        self.setDefaultTextColor(QtGui.QColor(view_settings["default_label_color"]))
+        label_color = self._readable_color(QtGui.QColor(view_settings["default_label_color"]))
+        self.setDefaultTextColor(label_color)
         self.setFont(qt_font)
         self.setFlags(QtWidgets.QGraphicsItem.GraphicsItemFlag.ItemIsMovable | QtWidgets.QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setZValue(2)
         self._editable = True
+
+    def _readable_color(self, color):
+        """Ensure label text remains readable on dark backgrounds."""
+        if self._is_dark_theme and color.lightness() < 140:
+            adjusted = QtGui.QColor("#E6E6E6")
+            adjusted.setAlpha(color.alpha())
+            return adjusted
+        return color
 
     def delete(self):
         """
@@ -152,13 +169,22 @@ class LabelItem(QtWidgets.QGraphicsTextItem):
         :param widget: QWidget instance
         """
 
+       
+        current_color = self.defaultTextColor()
+        readable_color = self._readable_color(current_color)
+        if self.parentItem():
+            # Hard-force readable node labels.
+            readable_color = QtGui.QColor("#F2F5F8")
+        if readable_color != current_color:
+            self.setDefaultTextColor(readable_color)
+
         super().paint(painter, option, widget)
 
         if self.show_layer is False or self.parentItem():
             return
 
         brect = self.boundingRect()
-        # don't draw anything if the object is too small
+        
         if brect.width() < 20 or brect.height() < 20:
             return
 
@@ -199,11 +225,11 @@ class LabelItem(QtWidgets.QGraphicsTextItem):
                     color.setBlue(new_color.blue())
                     color.setRed(new_color.red())
                     color.setGreen(new_color.green())
-                    self.setDefaultTextColor(color)
+                    self.setDefaultTextColor(self._readable_color(color))
                 elif key == "fill-opacity":
                     color = self.defaultTextColor()
                     color.setAlphaF(float(val))
-                    self.setDefaultTextColor(color)
+                    self.setDefaultTextColor(self._readable_color(color))
         self.setFont(font)
 
     def itemChange(self, change, value):

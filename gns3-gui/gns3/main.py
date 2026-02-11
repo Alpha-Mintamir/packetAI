@@ -20,6 +20,34 @@ import sys
 import os
 import faulthandler
 
+
+def _load_env_file():
+    """Load .env file for API keys (OPENAI_API_KEY, ANTHROPIC_API_KEY) if not already set."""
+    if os.environ.get("OPENAI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"):
+        return
+    env_paths = [
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"),
+        os.path.join(os.getcwd(), ".env"),
+    ]
+    for env_path in env_paths:
+        if os.path.isfile(env_path):
+            try:
+                with open(env_path) as f:
+                    for line in f:
+                        line = line.strip()
+                        if line and not line.startswith("#") and "=" in line:
+                            key, _, value = line.partition("=")
+                            key = key.strip()
+                            value = value.strip().strip('"').strip("'")
+                            if key and not os.environ.get(key):
+                                os.environ[key] = value
+            except Exception:
+                pass
+            break
+
+
+_load_env_file()
+
 # Try to install updates & restart application if an update is installed
 try:
     import gns3.update_manager

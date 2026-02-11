@@ -26,8 +26,11 @@ import asyncio
 import logging
 import re
 import time
-import telnetlib
 import socket
+try:
+    import telnetlib
+except ModuleNotFoundError:
+    from . import telnet_compat as telnetlib
 from typing import Optional, Dict, List, Any, Tuple
 from dataclasses import dataclass, field
 from enum import Enum

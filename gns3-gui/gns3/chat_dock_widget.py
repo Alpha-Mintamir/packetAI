@@ -976,7 +976,6 @@ class ChatDockWidget(QtWidgets.QDockWidget):
                 item.widget().deleteLater()
         
         self._tool_panels.clear()
-        self._add_welcome_message()
     
     def set_input_enabled(self, enabled: bool):
         """Enable or disable input controls"""

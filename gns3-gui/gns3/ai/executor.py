@@ -21,6 +21,7 @@ Tool executor for the AI agent - executes tool calls against GNS3
 
 import logging
 import time
+import shutil
 from typing import Dict, Any, Optional, List
 
 from ..qt import QtCore
@@ -37,6 +38,8 @@ from .vendor_detection import (
 from .approval_manager import get_approval_manager, ApprovalManager, ApprovalMode
 
 log = logging.getLogger(__name__)
+
+_DYNAMIPS_REQUIRED_TYPES = {"ethernet_switch", "ethernet_hub", "frame_relay_switch", "atm_switch"}
 
 
 class ToolExecutor(QtCore.QObject):
@@ -205,6 +208,21 @@ class ToolExecutor(QtCore.QObject):
                 "success": False,
                 "error": f"Template '{template_name}' not found. Use read_available_templates to see options."
             }
+
+        template_type = template.template_type() if hasattr(template, "template_type") else ""
+        if template_type in _DYNAMIPS_REQUIRED_TYPES and shutil.which("dynamips") is None:
+            return {
+                "success": False,
+                "error": (
+                    f"Template '{template_name}' requires Dynamips, but Dynamips is not installed or not in PATH. "
+                    "Install Dynamips or use templates like VPCS, NAT, or Cloud."
+                ),
+                "requires_user_action": True,
+                "action": "install_dependency",
+                "dependency": "dynamips",
+                "install_hint": "macOS: brew install dynamips",
+                "alternatives": ["VPCS", "NAT", "Cloud"]
+            }
         
         # Check if template's compute is available
         compute_id = template.compute_id() if hasattr(template, 'compute_id') else None
@@ -236,16 +254,63 @@ class ToolExecutor(QtCore.QObject):
             return {"success": False, "error": "No project is open"}
         
         # Create node via template manager - pass the custom name!
+        request_state = {"done": False, "error": False, "result": None}
+        
+        def _create_node_callback(result, error=False, **kwargs):
+            request_state["done"] = True
+            request_state["error"] = error
+            request_state["result"] = result
+        
         result = self._template_manager.createNodeFromTemplateId(
-            project, template.id(), x, y, name=node_name
+            project, template.id(), x, y, name=node_name, callback=_create_node_callback
         )
         
         if result is False:
             return {"success": False, "error": "Failed to create node - compute server not available"}
+        if result is None:
+            return {"success": False, "error": "Failed to create node - controller or project is not ready"}
+        
+        # Wait for the HTTP create callback so we can surface API errors instead of false success.
+        if not request_state["done"]:
+            loop = QtCore.QEventLoop()
+            check_timer = QtCore.QTimer()
+            check_timer.timeout.connect(lambda: request_state["done"] and loop.quit())
+            check_timer.start(50)
+            
+            timeout_timer = QtCore.QTimer()
+            timeout_timer.setSingleShot(True)
+            timeout_timer.timeout.connect(loop.quit)
+            timeout_timer.start(5000)
+            
+            loop.exec()
+            check_timer.stop()
+            timeout_timer.stop()
+        
+        if request_state["error"]:
+            error_payload = request_state["result"]
+            if isinstance(error_payload, dict):
+                error_msg = error_payload.get("message", str(error_payload))
+            else:
+                error_msg = str(error_payload)
+            return {"success": False, "error": f"Node creation API failed: {error_msg}"}
         
         # Wait for node to actually appear in topology
         # Use Qt event loop to wait synchronously for async node creation
         created_node = self._wait_for_node_creation(node_name, timeout_ms=5000)
+        
+        # If project notifications are delayed/missed, try to use the API response payload directly.
+        if not created_node and isinstance(request_state["result"], dict):
+            payload = request_state["result"]
+            node_id = payload.get("node_id")
+            if node_id:
+                created_node = self._topology.getNodeFromUuid(node_id)
+            
+            if not created_node:
+                try:
+                    self._topology.createNode(payload)
+                    created_node = self._find_node_by_name(node_name)
+                except Exception as e:
+                    log.warning(f"Could not sync node from API payload: {e}")
         
         # Debug: log current topology state
         current_nodes = [n.name() for n in self._topology.nodes()]
@@ -259,16 +324,12 @@ class ToolExecutor(QtCore.QObject):
                 "template": template_name,
                 "node_id": created_node.node_id() if hasattr(created_node, 'node_id') else None
             }
-        else:
-            # Node creation was initiated but we couldn't confirm it appeared
-            # This can happen due to timing - return success but note it's pending
-            return {
-                "success": True,
-                "message": f"Node '{node_name}' creation initiated from template '{template_name}' at position ({x}, {y})",
-                "node_name": node_name,
-                "template": template_name,
-                "note": "Node creation is asynchronous - it may take a moment to appear"
-            }
+        return {
+            "success": False,
+            "error": f"Node '{node_name}' creation request was sent, but node did not appear in topology",
+            "node_name": node_name,
+            "template": template_name
+        }
     
     def _handle_delete_node(self, params: Dict) -> Dict:
         """Delete a network node"""
@@ -594,7 +655,7 @@ class ToolExecutor(QtCore.QObject):
             
             # Check compute availability
             is_available = True
-            compute_status = "local"
+            compute_status = "unassigned"
             
             if compute_id:
                 compute = compute_manager.getCompute(compute_id)
@@ -604,6 +665,11 @@ class ToolExecutor(QtCore.QObject):
                 else:
                     is_available = False
                     compute_status = "unknown"
+
+            template_type = template.template_type() if hasattr(template, 'template_type') else ""
+            if template_type in _DYNAMIPS_REQUIRED_TYPES and shutil.which("dynamips") is None:
+                is_available = False
+                compute_status = "missing_dynamips"
             
             if is_available:
                 available_count += 1
@@ -615,6 +681,10 @@ class ToolExecutor(QtCore.QObject):
                 "available": is_available,
                 "compute_status": compute_status
             }
+            if compute_status == "missing_dynamips":
+                template_info["reason"] = "Requires Dynamips binary, which is not installed"
+                template_info["requires_user_action"] = True
+                template_info["install_hint"] = "macOS: brew install dynamips"
             templates_info.append(template_info)
             log.info(f"Template: {template.name()}, available={is_available}, compute_status={compute_status}")
         
@@ -639,10 +709,11 @@ class ToolExecutor(QtCore.QObject):
         computes_info = []
         connected_count = 0
         
-        for compute_id, compute in computes.items():
+        for compute in computes:
             is_connected = compute.connected()
             if is_connected:
                 connected_count += 1
+            compute_id = compute.id() if hasattr(compute, 'id') else "unknown"
             
             compute_info = {
                 "id": compute_id,
@@ -4231,6 +4302,10 @@ end"""
         available = []
         for template_id, template in templates.items():
             compute_id = template.compute_id() if hasattr(template, 'compute_id') else None
+            template_type = template.template_type() if hasattr(template, 'template_type') else ""
+
+            if template_type in _DYNAMIPS_REQUIRED_TYPES and shutil.which("dynamips") is None:
+                continue
             
             # Template is available if:
             # - It has no compute_id (will prompt for selection)
